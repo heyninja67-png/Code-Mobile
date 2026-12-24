@@ -1,6 +1,8 @@
 package com.ninja.code
 
 import android.net.Uri
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,6 +47,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -151,6 +155,12 @@ private fun CodeMobileApp(vm: CodeViewModel = viewModel()) {
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri?.let(vm::attachFile)
     }
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) vm.updateDraft(listOf(state.draft, spoken).filter { it.isNotBlank() }.joinToString(" "))
+        }
+    }
 
     ModalNavigationDrawer(
         drawerContent = {
@@ -239,7 +249,14 @@ private fun CodeMobileApp(vm: CodeViewModel = viewModel()) {
                     onAttach = { filePicker.launch(arrayOf("text/*", "application/json", "application/xml")) },
                     onFolder = { folderPicker.launch(null) },
                     onSettings = { settingsOpen = true },
-                    onRemoveAttachment = vm::removeAttachment
+                    onRemoveAttachment = vm::removeAttachment,
+                    onVoice = {
+                        voiceLauncher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your coding request")
+                        })
+                    }
                 )
             } else {
                 state.statusMessage?.let { message ->
@@ -395,12 +412,14 @@ private fun SessionItem(session: CodeSession, isRunning: Boolean, onClick: () ->
 
 @Composable
 private fun NewSessionScreen() {
+    // Keep the canvas intentionally quiet, like the supplied reference:
+    // the mascot is the only focal point above the fixed chat composer.
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Image(painterResource(R.drawable.pixel_mascot), contentDescription = "Pixel mascot", modifier = Modifier.size(112.dp))
-            Spacer(Modifier.height(12.dp))
-            Text("What are we building?", color = Color(0xFF9B9891), fontFamily = FontFamily.Serif, fontSize = 19.sp)
-        }
+        Image(
+            painter = painterResource(R.drawable.pixel_mascot),
+            contentDescription = "Code Mobile pixel mascot",
+            modifier = Modifier.size(96.dp)
+        )
     }
 }
 
@@ -465,16 +484,25 @@ private fun PromptComposer(
     onAttach: () -> Unit,
     onFolder: () -> Unit,
     onSettings: () -> Unit,
-    onRemoveAttachment: () -> Unit
+    onRemoveAttachment: () -> Unit,
+    onVoice: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     val canSend = !state.isGenerating && (state.draft.isNotBlank() || state.attachedFileContent != null)
+    var addMenuExpanded by remember { mutableStateOf(false) }
+
     Column(
-        modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+        modifier = Modifier.fillMaxWidth()
+            .imePadding()
+            .navigationBarsPadding()
+            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
     ) {
         if (state.attachedFileName != null) {
             Row(
-                modifier = Modifier.padding(start = 12.dp, bottom = 7.dp).clip(RoundedCornerShape(9.dp)).background(Soft).padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(start = 12.dp, bottom = 7.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Soft)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Outlined.AttachFile, contentDescription = null, tint = Muted, modifier = Modifier.size(13.dp))
@@ -506,7 +534,9 @@ private fun PromptComposer(
                     ),
                     decorationBox = { inner ->
                         Box {
-                            if (state.draft.isEmpty()) Text("Code anything…", color = Color(0xFFA7A39D), fontSize = 14.sp)
+                            if (state.draft.isEmpty()) {
+                                Text("Code anything…", color = Color(0xFFA7A39D), fontSize = 14.sp)
+                            }
                             inner()
                         }
                     }
@@ -521,22 +551,44 @@ private fun PromptComposer(
                         Row(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(6.dp).clip(CircleShape).background(if (state.hasApiKey) Color(0xFF8EAA8A) else Color(0xFFCC9A76)))
                             Spacer(Modifier.width(6.dp))
-                            Text("${state.settings.displayName} / ${state.settings.model.ifBlank { "model" }}", color = Color(0xFF77736D), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${state.settings.displayName} / ${state.settings.model.ifBlank { "model" }}",
+                                color = Color(0xFF77736D), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = onAttach, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Outlined.AttachFile, contentDescription = "Attach text file", tint = Color(0xFF77736D), modifier = Modifier.size(20.dp))
+                    Box {
+                        IconButton(onClick = { addMenuExpanded = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Outlined.Add, contentDescription = "Add attachment", tint = Color(0xFF77736D), modifier = Modifier.size(23.dp))
+                        }
+                        DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Attach a file") },
+                                leadingIcon = { Icon(Icons.Outlined.AttachFile, contentDescription = null) },
+                                onClick = { addMenuExpanded = false; onAttach() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Choose project folder") },
+                                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                                onClick = { addMenuExpanded = false; onFolder() }
+                            )
+                        }
                     }
                     IconButton(onClick = onFolder, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = "Choose workspace folder", tint = if (state.workspaceUri != null) Coral else Color(0xFF77736D), modifier = Modifier.size(20.dp))
+                        Icon(Icons.Outlined.Cloud, contentDescription = "Connect project workspace", tint = if (state.workspaceUri != null) Coral else Color(0xFF77736D), modifier = Modifier.size(21.dp))
                     }
-                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = onVoice, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Outlined.Mic, contentDescription = "Dictate prompt", tint = Color(0xFF77736D), modifier = Modifier.size(21.dp))
+                    }
+                    Spacer(Modifier.width(3.dp))
                     Box(
-                        modifier = Modifier.size(40.dp).clip(CircleShape).background(if (canSend) Coral else Color(0xFFE8BBAA)).clickable(enabled = canSend) {
-                            focusManager.clearFocus()
-                            onSend()
-                        },
+                        modifier = Modifier.size(40.dp).clip(CircleShape)
+                            .background(if (canSend) Coral else Color(0xFFE8BBAA))
+                            .clickable(enabled = canSend) {
+                                focusManager.clearFocus()
+                                onSend()
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         if (state.isGenerating) {
@@ -549,7 +601,12 @@ private fun PromptComposer(
             }
         }
         if (state.workspaceName != null) {
-            Text("Workspace · ${state.workspaceName}", color = Muted, fontSize = 9.sp, modifier = Modifier.padding(start = 14.dp, top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "Workspace · ${state.workspaceName}",
+                color = Muted, fontSize = 9.sp,
+                modifier = Modifier.padding(start = 14.dp, top = 6.dp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
